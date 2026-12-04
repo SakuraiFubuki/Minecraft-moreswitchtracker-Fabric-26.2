@@ -1,0 +1,74 @@
+package com.heishandashu.tracker.module.players;
+
+import com.heishandashu.tracker.net.PlayerTrackNetworking;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.util.Map.Entry;
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
+import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerPlayer;
+
+public final class PlayerWatchService {
+    private static final int PUSH_INTERVAL = 10;
+    private static final Map<UUID, Set<UUID>> WATCHERS = new HashMap<>();
+    private static int timer;
+    private static boolean initialized;
+
+    private PlayerWatchService() {
+    }
+
+    public static void init() {
+        if (!initialized) {
+            initialized = true;
+            ServerPlayNetworking.registerGlobalReceiver(
+                PlayerTrackNetworking.WatchPayload.TYPE,
+                (payload, context) -> context.server().execute(() -> WATCHERS.put(context.player().getUUID(), new HashSet<>(payload.targets())))
+            );
+            ServerTickEvents.END_SERVER_TICK.register(PlayerWatchService::serverTick);
+        }
+    }
+
+    private static void serverTick(MinecraftServer server) {
+        if (!WATCHERS.isEmpty() && PlayerTrackingModule.isActive()) {
+            if (++timer >= 10) {
+                timer = 0;
+                List<UUID> offline = new ArrayList<>();
+
+                for (Entry<UUID, Set<UUID>> entry : WATCHERS.entrySet()) {
+                    ServerPlayer watcher = server.getPlayerList().getPlayer(entry.getKey());
+                    if (watcher == null) {
+                        offline.add(entry.getKey());
+                    } else {
+                        Set<UUID> targets = entry.getValue();
+                        if (!targets.isEmpty()) {
+                            List<PlayerTrackNetworking.Position> positions = new ArrayList<>(targets.size());
+
+                            for (UUID targetId : targets) {
+                                ServerPlayer target = server.getPlayerList().getPlayer(targetId);
+                                if (target != null) {
+                                    positions.add(
+                                        new PlayerTrackNetworking.Position(
+                                            targetId, target.level().dimension().identifier().toString(), target.getX(), target.getY(), target.getZ()
+                                        )
+                                    );
+                                }
+                            }
+
+                            if (!positions.isEmpty()) {
+                                ServerPlayNetworking.send(watcher, new PlayerTrackNetworking.PositionPayload(positions));
+                            }
+                        }
+                    }
+                }
+
+                offline.forEach(WATCHERS::remove);
+            }
+        }
+    }
+}
